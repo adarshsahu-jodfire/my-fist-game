@@ -555,4 +555,250 @@ function initGame(){
  bindButton("right","d");
  bindButton("run","shift");
 
- document.getElementBy
+ document.getElementById("jump").onclick=()=>{
+  if(mode==="walk"&&jumpY===0)jumpVel=6.5;
+ };
+ document.getElementById("talk").onclick=talk;
+ document.getElementById("vehicle").onclick=toggleVehicle;
+ document.getElementById("night").onclick=toggleNight;
+ document.getElementById("pauseBtn").onclick=togglePause;
+
+ function togglePause(){
+  if(!started)return;
+  paused=!paused;
+  pauseScreen.classList.toggle("hidden",!paused);
+ }
+ function toggleNight(){
+  const isDay=scene.background.getHex()===0x94c8e7;
+  if(isDay){
+   scene.background.set(0x101d36);
+   scene.fog.color.set(0x101d36);
+   hemi.intensity=.5;sun.intensity=.4;
+   document.getElementById("clock").textContent="NIGHT";
+  }else{
+   scene.background.set(0x94c8e7);
+   scene.fog.color.set(0x94c8e7);
+   hemi.intensity=2;sun.intensity=2.2;
+   document.getElementById("clock").textContent="DAY";
+  }
+ }
+ function toggleVehicle(){
+  if(mode==="walk"){
+   const dc=player.position.distanceTo(car.mesh.position);
+   const db=player.position.distanceTo(bike.position);
+   if(dc<5){
+    mode="car";activeVehicle=car.mesh;vehicleSpeed=0;
+    player.visible=false;toast("Car entered");
+   }else if(db<5){
+    mode="bike";activeVehicle=bike;vehicleSpeed=0;
+    player.visible=false;toast("Bike entered");
+   }else{
+    toast("Go near your car or bike first");return;
+   }
+  }else{
+   player.position.copy(activeVehicle.position);
+   player.position.x+=2.8;
+   player.position.y=0;
+   player.visible=true;
+   mode="walk";activeVehicle=null;vehicleSpeed=0;
+   toast("Vehicle exited");
+  }
+  document.getElementById("mode").textContent=mode.toUpperCase();
+ }
+ function talk(){
+  if(mode!=="walk"){toast("Exit vehicle to talk");return}
+  let best=null,dist=4;
+  npcs.forEach(n=>{
+   const d=player.position.distanceTo(n.mesh.position);
+   if(d<dist){dist=d;best=n}
+  });
+  if(best)toast(best.name+": Welcome! Explore the city.");
+  else toast("No NPC nearby");
+ }
+
+ /* ========= CAMERA ========= */
+ let dragging=false,lastX=0,lastY=0;
+ function cameraStart(e){
+  dragging=true;lastX=e.clientX;lastY=e.clientY;
+  try{e.currentTarget.setPointerCapture(e.pointerId)}catch(_){}
+ }
+ function cameraMove(e){
+  if(!dragging)return;
+  yaw-=(e.clientX-lastX)*.006;
+  pitch=Math.max(-.12,Math.min(.65,pitch+(e.clientY-lastY)*.003));
+  lastX=e.clientX;lastY=e.clientY;
+ }
+ function cameraEnd(){dragging=false}
+ renderer.domElement.addEventListener("pointerdown",e=>{
+  if(e.button===2||e.pointerType==="touch")cameraStart(e);
+ });
+ renderer.domElement.addEventListener("pointermove",cameraMove);
+ renderer.domElement.addEventListener("pointerup",cameraEnd);
+ renderer.domElement.addEventListener("contextmenu",e=>e.preventDefault());
+
+ const touchCam=document.getElementById("cameraTouch");
+ touchCam.addEventListener("pointerdown",cameraStart);
+ touchCam.addEventListener("pointermove",cameraMove);
+ touchCam.addEventListener("pointerup",cameraEnd);
+ touchCam.addEventListener("pointercancel",cameraEnd);
+
+ /* ========= COLLISION ========= */
+ function collision(x,z,r=1){
+  for(const b of buildingCollisions){
+   if(Math.abs(x-b.x)<b.w/2+r&&Math.abs(z-b.z)<b.d/2+r)return true;
+  }
+  return Math.abs(x)>118||Math.abs(z)>118;
+ }
+ function move(obj,dx,dz,r){
+  const nx=obj.position.x+dx,nz=obj.position.z+dz;
+  if(!collision(nx,obj.position.z,r))obj.position.x=nx;
+  if(!collision(obj.position.x,nz,r))obj.position.z=nz;
+ }
+
+ /* ========= MINIMAP ========= */
+ const map=document.getElementById("map"),ctx=map.getContext("2d");
+ function drawMap(){
+  ctx.clearRect(0,0,120,120);
+  ctx.fillStyle="#35513a";ctx.fillRect(0,0,120,120);
+  ctx.strokeStyle="#777";ctx.lineWidth=6;
+  roads.forEach(v=>{
+   const p=(v+125)/250*120;
+   ctx.beginPath();ctx.moveTo(p,0);ctx.lineTo(p,120);ctx.stroke();
+   ctx.beginPath();ctx.moveTo(0,p);ctx.lineTo(120,p);ctx.stroke();
+  });
+  ctx.fillStyle="#79aa62";
+  ctx.fillRect((parkX+125)/250*120-6,(parkZ+125)/250*120-6,12,12);
+  coins.forEach(c=>{
+   if(c.visible){
+    ctx.fillStyle="#ffd04a";
+    ctx.fillRect((c.position.x+125)/250*120-2,(c.position.z+125)/250*120-2,4,4);
+   }
+  });
+  npcs.forEach(n=>{
+   ctx.fillStyle="#9ad8ff";
+   ctx.fillRect((n.mesh.position.x+125)/250*120-1,(n.mesh.position.z+125)/250*120-1,3,3);
+  });
+  const pos=mode==="walk"?player.position:activeVehicle.position;
+  ctx.fillStyle="#ff514b";ctx.beginPath();
+  ctx.arc((pos.x+125)/250*120,(pos.z+125)/250*120,4,0,Math.PI*2);ctx.fill();
+ }
+
+ /* ========= LOOP ========= */
+ const clock=new THREE.Clock();
+ let coinCount=0;
+
+ function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),.05);
+
+  if(started&&!paused){
+   const dir=(keys.w||keys.arrowup?1:0)-(keys.s||keys.arrowdown?1:0);
+   const strafe=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+
+   if(mode==="walk"){
+    const speed=keys.shift?7:4;
+    const dx=(Math.sin(yaw)*dir+Math.cos(yaw)*strafe)*speed*dt;
+    const dz=(-Math.cos(yaw)*dir+Math.sin(yaw)*strafe)*speed*dt;
+    if(dx||dz){
+     player.rotation.y=Math.atan2(dx,dz);
+     walkTime+=dt*9;
+    }
+    move(player,dx,dz,.65);
+
+    if(jumpY>0||jumpVel>0){
+     jumpY+=jumpVel*dt;
+     jumpVel-=16*dt;
+     if(jumpY<=0){jumpY=0;jumpVel=0}
+    }
+    player.position.y=jumpY;
+    const u=player.userData;
+    u.armL.rotation.x=Math.sin(walkTime)*.6;
+    u.armR.rotation.x=-Math.sin(walkTime)*.6;
+    u.legL.rotation.x=-Math.sin(walkTime)*.5;
+    u.legR.rotation.x=Math.sin(walkTime)*.5;
+   }else{
+    const max=mode==="car"?18:12;
+    const acceleration=mode==="car"?8:6;
+    vehicleSpeed+=dir*acceleration*dt;
+    vehicleSpeed-=vehicleSpeed*dt*.55;
+    vehicleSpeed=Math.max(-max*.4,Math.min(max,vehicleSpeed));
+    activeVehicle.rotation.y+=strafe*vehicleSpeed*.018;
+    const dx=Math.sin(activeVehicle.rotation.y)*vehicleSpeed*dt;
+    const dz=Math.cos(activeVehicle.rotation.y)*vehicleSpeed*dt;
+    move(activeVehicle,dx,dz,mode==="car"?1.5:.8);
+    if(mode==="car")car.wheels.forEach(w=>w.rotation.x+=vehicleSpeed*dt*2);
+   }
+
+   /* NPC walking */
+   npcs.forEach(n=>{
+    if(n.wait>0)n.wait-=dt;
+    else{
+     const diff=n.target.clone().sub(n.mesh.position);
+     if(diff.length()<1){
+      n.wait=1+Math.random()*2;
+      n.target.set(n.home.x+(Math.random()-.5)*8,0,n.home.z+(Math.random()-.5)*8);
+     }else{
+      diff.normalize();
+      const nx=n.mesh.position.x+diff.x*n.speed*dt;
+      const nz=n.mesh.position.z+diff.z*n.speed*dt;
+      if(!collision(nx,nz,.55)){
+       n.mesh.position.x=nx;n.mesh.position.z=nz;
+       n.mesh.rotation.y=Math.atan2(diff.x,diff.z);
+      }
+     }
+    }
+   });
+
+   /* Simple moving traffic */
+   traffic.forEach(t=>{
+    const m=t.v.mesh;
+    if(t.axis==="x"){
+     m.position.x+=t.dir*5*dt;
+     if(m.position.x>110)m.position.x=-110;
+     if(m.position.x<-110)m.position.x=110;
+    }else{
+     m.position.z+=t.dir*5*dt;
+     if(m.position.z>110)m.position.z=-110;
+     if(m.position.z<-110)m.position.z=110;
+    }
+    t.v.wheels.forEach(w=>w.rotation.x+=dt*5);
+   });
+
+   /* Coins */
+   const position=mode==="walk"?player.position:activeVehicle.position;
+   coins.forEach(c=>{
+    if(c.visible&&position.distanceTo(c.position)<2.4){
+     c.visible=false;coinCount++;
+     document.getElementById("coins").textContent=coinCount;
+     document.getElementById("coinText").textContent=coinCount+" / 10";
+     toast(coinCount>=10?"Mission complete!":"Coin collected!");
+    }
+    if(c.visible)c.rotation.y+=dt*2;
+   });
+
+   fountain.rotation.y+=dt*.2;
+   document.getElementById("speed").textContent=mode==="walk"?Math.round((keys.shift?7:4)*3.6):Math.round(Math.abs(vehicleSpeed)*3.6);
+   drawMap();
+  }
+
+  const follow=mode==="walk"?player.position:activeVehicle.position;
+  const distance=mode==="walk"?7:10;
+  const height=mode==="walk"?3.2:4;
+  const cx=follow.x+Math.sin(yaw)*distance;
+  const cz=follow.z-Math.cos(yaw)*distance;
+  const cy=follow.y+height+pitch*distance;
+  camera.position.lerp(new THREE.Vector3(cx,cy,cz),.12);
+  camera.lookAt(follow.x,follow.y+1.3,follow.z);
+  renderer.render(scene,camera);
+ }
+ animate();
+
+ window.addEventListener("resize",()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+ });
+}
+</script>
+</body>
+</html>
